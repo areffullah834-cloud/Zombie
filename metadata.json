@@ -1,0 +1,6 @@
+{
+  "name": "Dead Sector AR",
+  "description": "Augmented reality 3D zombie survival and tactical drone battle arena with wave combat, multi-stage bosses, armory progression, and real-time multiplayer co-op.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
