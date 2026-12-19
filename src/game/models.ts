@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WeaponId, ZombieSkinDef, ZombieType } from '../types/game';
+import { DroneType, WeaponId, ZombieSkinDef, ZombieType } from '../types/game';
 import {
   createContactShadowTexture,
   createHazardStripeTexture,
@@ -52,12 +52,15 @@ export interface ArticulatedZombieRig {
 export interface ArticulatedDroneRig {
   root: THREE.Group;
   chassis: THREE.Group;
-  rotors: THREE.Mesh[];
+  rotors: THREE.Object3D[];
   strobe: THREE.Mesh;
+  shieldRing?: THREE.Mesh;
+  accentMat: THREE.MeshStandardMaterial;
   hpBarGroup: THREE.Group;
   hpBarFill: THREE.Mesh;
   hitMeshes: THREE.Mesh[];
   isAlly: boolean;
+  droneType: DroneType;
 }
 
 export interface ArenaObstacle {
@@ -416,14 +419,12 @@ export function createZombieRig(
 
   // Mutant pulsing organic bio-cyst clusters
   if (type === 'mutant') {
-    const cystMat = new THREE.MeshPhysicalMaterial({
+    const cystMat = new THREE.MeshStandardMaterial({
       color: '#4ade80',
       emissive: '#16a34a',
-      emissiveIntensity: 1.35,
-      roughness: 0.18,
-      metalness: 0.05,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.12,
+      emissiveIntensity: 1.45,
+      roughness: 0.16,
+      metalness: 0.12,
     });
     const cystOffsets: Array<[number, number, number, number]> = [
       [-0.2, torsoH * 0.85, 0.03, 0.115],
@@ -550,7 +551,7 @@ export function createZombieRig(
 
     const visor = new THREE.Mesh(
       new THREE.CylinderGeometry(0.155 * s, 0.152 * s, 0.055 * s, 16, 1, true, -Math.PI * 0.35, Math.PI * 0.7),
-      new THREE.MeshPhysicalMaterial({ color: '#090b0f', roughness: 0.12, metalness: 0.85, transparent: true, opacity: 0.75 })
+      new THREE.MeshStandardMaterial({ color: '#0b1018', roughness: 0.14, metalness: 0.88, transparent: true, opacity: 0.78 })
     );
     visor.position.set(0, 0.195 * s, 0.028 * s);
     headGroup.add(visor);
@@ -756,6 +757,13 @@ export function createZombieRig(
   headProxy.userData = { entityKind: 'zombie', entityId, hitPart: 'head' };
   root.add(headProxy);
 
+  // Prevent mobile portrait frustum culling from popping animated skeletal limbs near screen edges
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.frustumCulled = false;
+    }
+  });
+
   return {
     root,
     bodyGroup,
@@ -785,95 +793,243 @@ export function createZombieRig(
   };
 }
 
-export function createDroneRig(entityId: string, isAlly: boolean): ArticulatedDroneRig {
+export function createDroneRig(
+  entityId: string,
+  isAlly: boolean,
+  droneType: DroneType = 'striker'
+): ArticulatedDroneRig {
   const root = new THREE.Group();
   const chassis = new THREE.Group();
   root.add(chassis);
 
+  const isBoss = !isAlly && droneType === 'boss_drone';
+  const isHeavy = !isAlly && droneType === 'heavy';
+  const isScout = !isAlly && droneType === 'scout';
+  const scale = isBoss ? 2.15 : isHeavy ? 1.38 : isScout ? 0.86 : 1.05;
+
+  const hullColor = isAlly
+    ? '#164e54'
+    : isBoss
+      ? '#18181f'
+      : isHeavy
+        ? '#292226'
+        : isScout
+          ? '#24303c'
+          : '#1e2430';
+  const accentHex = isAlly
+    ? '#14b8a6'
+    : isBoss
+      ? '#ff2a55'
+      : isHeavy
+        ? '#f97316'
+        : isScout
+          ? '#38bdf8'
+          : '#ef4444';
+
   const hullMat = new THREE.MeshStandardMaterial({
-    color: isAlly ? '#1e3a3f' : '#1e242e',
-    roughness: 0.34,
-    metalness: 0.78,
+    color: hullColor,
+    roughness: 0.32,
+    metalness: 0.82,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: isBoss ? '#3f1d28' : isHeavy ? '#44403c' : '#475569',
+    roughness: 0.28,
+    metalness: 0.88,
   });
   const accentMat = new THREE.MeshStandardMaterial({
-    color: isAlly ? '#14b8a6' : '#ef4444',
-    emissive: isAlly ? '#14b8a6' : '#ef4444',
-    emissiveIntensity: 2.0,
-    roughness: 0.2,
+    color: accentHex,
+    emissive: accentHex,
+    emissiveIntensity: 2.1,
+    roughness: 0.16,
+    metalness: 0.2,
   });
-  const metalMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.3, metalness: 0.85 });
 
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.24, 0.78), hullMat);
-  body.castShadow = true;
-  chassis.add(body);
+  // Sculpted aerodynamic fuselage (non-cubic dome/hex core)
+  const coreGeo = isBoss
+    ? new THREE.SphereGeometry(0.54, 20, 14)
+    : isHeavy
+      ? new THREE.CylinderGeometry(0.46, 0.56, 0.26, 6)
+      : isScout
+        ? new THREE.SphereGeometry(0.32, 16, 12)
+        : new THREE.CylinderGeometry(0.36, 0.42, 0.22, 8);
+  const core = new THREE.Mesh(coreGeo, hullMat);
+  if (isBoss) {
+    core.scale.set(1.22, 0.58, 1.08);
+  } else if (isScout) {
+    core.scale.set(1.05, 0.52, 1.32);
+  }
+  chassis.add(core);
 
-  const canopy = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.32), accentMat);
-  canopy.position.set(0, 0.02, 0.34);
-  chassis.add(canopy);
+  // Upper armored carapace cowl
+  const cowl = new THREE.Mesh(
+    new THREE.SphereGeometry(isBoss ? 0.5 : isHeavy ? 0.42 : 0.28, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+    trimMat
+  );
+  cowl.scale.set(isBoss ? 1.1 : 1.0, 0.52, isBoss ? 1.02 : 1.25);
+  cowl.position.y = isBoss ? 0.12 : 0.06;
+  chassis.add(cowl);
 
-  for (const side of [-0.18, 0.18]) {
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 8), metalMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(side, -0.16, 0.34);
-    chassis.add(barrel);
+  // Glowing front targeting optic eye
+  const eyeSocket = new THREE.Mesh(
+    new THREE.TorusGeometry(isBoss ? 0.18 : 0.1, isBoss ? 0.032 : 0.018, 8, 18),
+    trimMat
+  );
+  eyeSocket.position.set(0, isBoss ? -0.02 : 0.01, isBoss ? 0.56 : isHeavy ? 0.48 : 0.36);
+  chassis.add(eyeSocket);
+
+  const eyeCore = new THREE.Mesh(
+    new THREE.SphereGeometry(isBoss ? 0.155 : 0.088, 14, 12),
+    accentMat
+  );
+  eyeCore.position.set(0, isBoss ? -0.02 : 0.01, isBoss ? 0.55 : isHeavy ? 0.47 : 0.35);
+  chassis.add(eyeCore);
+
+  // Swept wing stabilizers / missile pods
+  if (!isScout) {
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(
+        new THREE.ConeGeometry(isBoss ? 0.28 : 0.16, isBoss ? 0.78 : 0.48, 4),
+        trimMat
+      );
+      wing.scale.set(0.35, 1, 1.5);
+      wing.rotation.z = side * (Math.PI / 2 - 0.18);
+      wing.rotation.y = side * -0.18;
+      wing.position.set(side * (isBoss ? 0.76 : isHeavy ? 0.58 : 0.46), 0.0, -0.04);
+      chassis.add(wing);
+
+      // Twin under-slung rotary weapon barrels
+      const podX = side * (isBoss ? 0.52 : isHeavy ? 0.34 : 0.24);
+      const podY = isBoss ? -0.22 : -0.14;
+      const pod = new THREE.Mesh(
+        new THREE.CylinderGeometry(isBoss ? 0.1 : 0.055, isBoss ? 0.085 : 0.048, isBoss ? 0.58 : 0.32, 10),
+        hullMat
+      );
+      pod.rotation.x = Math.PI / 2;
+      pod.position.set(podX, podY, isBoss ? 0.24 : 0.16);
+      chassis.add(pod);
+
+      const barrel = new THREE.Mesh(
+        new THREE.CylinderGeometry(isBoss ? 0.036 : 0.022, isBoss ? 0.036 : 0.022, isBoss ? 0.54 : 0.34, 8),
+        trimMat
+      );
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(podX, podY, isBoss ? 0.54 : 0.36);
+      chassis.add(barrel);
+    }
+  } else {
+    const chinGun = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.026, 0.28, 8), trimMat);
+    chinGun.rotation.x = Math.PI / 2;
+    chinGun.position.set(0, -0.12, 0.26);
+    chassis.add(chinGun);
   }
 
-  const rotors: THREE.Mesh[] = [];
-  const rotorMat = new THREE.MeshBasicMaterial({
-    color: isAlly ? '#5eead4' : '#cbd5e1',
+  // Vectored ducted turbines & spinning rotor blades
+  const rotors: THREE.Object3D[] = [];
+  const bladeMat = new THREE.MeshBasicMaterial({
+    color: isAlly ? '#5eead4' : accentHex,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.55,
     side: THREE.DoubleSide,
   });
-  const armOffsets = [
-    [-0.54, 0.06, -0.46],
-    [0.54, 0.06, -0.46],
-    [-0.54, 0.06, 0.46],
-    [0.54, 0.06, 0.46],
-  ];
-  for (const [ax, ay, az] of armOffsets) {
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(ax) * 1.15, 0.06, 0.08), metalMat);
-    arm.position.set(ax * 0.5, ay, az * 0.5);
-    arm.rotation.y = Math.atan2(ax, az);
-    chassis.add(arm);
 
-    const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.12, 10), hullMat);
-    motor.position.set(ax, ay + 0.05, az);
-    chassis.add(motor);
+  const rotorAngles = isBoss
+    ? [0.45, 1.15, 2.0, 2.69, 3.85, 5.55]
+    : isScout
+      ? [Math.PI * 0.5, Math.PI * 1.18, Math.PI * 1.82]
+      : [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
+  const armDist = isBoss ? 1.02 : isHeavy ? 0.8 : isScout ? 0.56 : 0.68;
 
-    const rotor = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.28, 16), rotorMat);
-    rotor.rotation.x = -Math.PI / 2;
-    rotor.position.set(ax, ay + 0.13, az);
-    chassis.add(rotor);
-    rotors.push(rotor);
+  for (const ang of rotorAngles) {
+    const ax = Math.cos(ang) * armDist;
+    const az = Math.sin(ang) * armDist;
+
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.038, armDist, 8), trimMat);
+    strut.rotation.z = Math.PI / 2;
+    strut.rotation.y = -ang;
+    strut.position.set(ax * 0.5, 0.04, az * 0.5);
+    chassis.add(strut);
+
+    const duct = new THREE.Mesh(
+      new THREE.TorusGeometry(isBoss ? 0.24 : 0.19, 0.032, 8, 18),
+      hullMat
+    );
+    duct.rotation.x = Math.PI / 2;
+    duct.position.set(ax, 0.08, az);
+    chassis.add(duct);
+
+    const spinner = new THREE.Group();
+    spinner.position.set(ax, 0.09, az);
+    const bladeA = new THREE.Mesh(new THREE.RingGeometry(0.04, isBoss ? 0.21 : 0.16, 14), bladeMat);
+    bladeA.rotation.x = -Math.PI / 2;
+    spinner.add(bladeA);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, isBoss ? 0.42 : 0.31, 6), accentMat);
+    bar.rotation.z = Math.PI / 2;
+    spinner.add(bar);
+    chassis.add(spinner);
+    rotors.push(spinner);
   }
 
-  const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), accentMat);
-  strobe.position.set(0, 0.16, 0);
+  // Boss Dreadnought orbiting energy shield ring
+  let shieldRing: THREE.Mesh | undefined;
+  if (isBoss) {
+    shieldRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.38, 0.036, 10, 42),
+      new THREE.MeshBasicMaterial({ color: '#ff2a55', transparent: true, opacity: 0.7 })
+    );
+    shieldRing.rotation.x = Math.PI / 2;
+    chassis.add(shieldRing);
+  }
+
+  const strobe = new THREE.Mesh(new THREE.SphereGeometry(isBoss ? 0.1 : 0.055, 8, 8), accentMat);
+  strobe.position.set(0, isBoss ? 0.36 : 0.2, 0);
   chassis.add(strobe);
 
+  chassis.scale.setScalar(scale * (isBoss ? 0.92 : 1.0));
+
+  // World-space floating HP bar
   const hpBarGroup = new THREE.Group();
-  hpBarGroup.position.y = 0.56;
+  hpBarGroup.position.y = isBoss ? 1.18 : 0.62 * scale;
+  const barW = isBoss ? 1.75 : isHeavy ? 0.98 : 0.76;
   const bg = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.8, 0.08),
-    new THREE.MeshBasicMaterial({ color: '#090b0f', transparent: true, opacity: 0.8, side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(barW, isBoss ? 0.11 : 0.08),
+    new THREE.MeshBasicMaterial({ color: '#090b0f', transparent: true, opacity: 0.85, side: THREE.DoubleSide })
   );
   const hpBarFill = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.76, 0.05),
-    new THREE.MeshBasicMaterial({ color: isAlly ? '#14b8a6' : '#ef4444', side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(barW - 0.04, isBoss ? 0.075 : 0.05),
+    new THREE.MeshBasicMaterial({ color: accentHex, side: THREE.DoubleSide })
   );
-  hpBarFill.position.z = 0.005;
+  hpBarFill.position.z = 0.006;
   hpBarGroup.add(bg, hpBarFill);
   root.add(hpBarGroup);
 
+  // Generous spherical hit proxy so airborne drones feel super crisp to hit on mobile & desktop
+  const hitRadius = isBoss ? 1.45 : isHeavy ? 0.95 : isScout ? 0.66 : 0.78;
   const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(1.35, 0.55, 1.35),
+    new THREE.SphereGeometry(hitRadius, 12, 10),
     new THREE.MeshBasicMaterial({ visible: false })
   );
   hitProxy.userData = { entityKind: isAlly ? 'ally_drone' : 'drone', entityId, hitPart: 'body' };
   root.add(hitProxy);
 
-  return { root, chassis, rotors, strobe, hpBarGroup, hpBarFill, hitMeshes: [hitProxy], isAlly };
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.frustumCulled = false;
+    }
+  });
+
+  return {
+    root,
+    chassis,
+    rotors,
+    strobe,
+    shieldRing,
+    accentMat,
+    hpBarGroup,
+    hpBarFill,
+    hitMeshes: [hitProxy],
+    isAlly,
+    droneType,
+  };
 }
 
 export function createWeaponViewmodel(weaponId: WeaponId, _accentColor?: string): THREE.Group {

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   BossHudState,
+  DroneType,
   EnvironmentDef,
   FloatingDamageEvent,
   GameMode,
@@ -55,13 +56,24 @@ interface ZombieEntity {
 
 interface DroneEntity {
   id: string;
+  droneType: DroneType;
   rig: ArticulatedDroneRig;
   hp: number;
   maxHp: number;
   orbitAngle: number;
   orbitRadius: number;
   altitude: number;
+  strafeDir: 1 | -1;
+  strafeTimer: number;
   fireTimer: number;
+  attackCharge: number;
+  fireRate: number;
+  damage: number;
+  moveSpeed: number;
+  baseAccentHex: string;
+  stage: 1 | 2 | 3;
+  activeAbilityLabel: string | null;
+  abilityLabelTimer: number;
   hitFlashTimer: number;
   dying: boolean;
   deathTimer: number;
@@ -139,6 +151,8 @@ export class ZombieArEngine {
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
   private isSoftwareGl = false;
+  private isMobile = false;
+  private resizeObserver: ResizeObserver | null = null;
   private frameId = 0;
   private disposed = false;
   private clock = new THREE.Clock();
@@ -182,6 +196,7 @@ export class ZombieArEngine {
     sfxVolume: 0.75,
     musicVolume: 0.35,
     sensitivity: 1.0,
+    reloadSpeed: 1.5,
     autoFireOnTarget: false,
     arCameraPreferred: false,
     pointerLockPreferred: false,
@@ -201,6 +216,7 @@ export class ZombieArEngine {
   private ammo = 30;
   private reloading = false;
   private reloadTimer = 0;
+  private activeReloadDuration = 0.65;
   private fireCooldown = 0;
   private recoilOffset = 0;
   private damageFlash = 0;
@@ -226,6 +242,7 @@ export class ZombieArEngine {
   private virtualMoveY = 0;
   private isFiringHeld = false;
   private isDraggingLook = false;
+  private lookPointerId: number | null = null;
   private pointerDownPos = { x: 0, y: 0 };
   private lastPointerPos = { x: 0, y: 0 };
   private pointerMovedDist = 0;
@@ -261,11 +278,29 @@ export class ZombieArEngine {
     this.startLoop();
   }
 
+  private updateCameraFov(width: number, height: number) {
+    const aspect = width / Math.max(1, height);
+    this.camera.aspect = aspect;
+    // Guarantee wide horizontal FOV (>= 72 deg) on portrait mobile phones so zombies are never clipped off-screen
+    if (aspect < 1) {
+      const targetHfvRad = THREE.MathUtils.degToRad(72);
+      const vFov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(targetHfvRad / 2) / aspect));
+      this.camera.fov = THREE.MathUtils.clamp(vFov, 70, 96);
+    } else {
+      this.camera.fov = 68;
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
   private initRenderer() {
+    this.isMobile =
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+      (window.matchMedia?.('(pointer: coarse)').matches ?? false);
+
     this.isSoftwareGl = (() => {
       try {
         const probe = document.createElement('canvas');
-        const gl = probe.getContext('webgl2');
+        const gl = probe.getContext('webgl2') || probe.getContext('webgl');
         if (!gl) return true;
         const ext = gl.getExtension('WEBGL_debug_renderer_info');
         const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
@@ -277,24 +312,28 @@ export class ZombieArEngine {
       }
     })();
 
-    const width = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const width = Math.max(280, this.container.clientWidth || window.innerWidth);
     const height = Math.max(240, this.container.clientHeight || window.innerHeight);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 140);
     this.camera.rotation.order = 'YXZ';
+    this.updateCameraFov(width, height);
     this.camera.position.set(this.playerX, 1.65, this.playerZ);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       alpha: true,
-      powerPreference: 'high-performance',
+      powerPreference: this.isMobile ? 'default' : 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.5 : 2)
+    );
+    const useShadows = !this.isSoftwareGl && !this.isMobile;
+    this.renderer.shadowMap.enabled = useShadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(width, height);
     this.renderer.domElement.style.display = 'block';
@@ -304,17 +343,21 @@ export class ZombieArEngine {
     this.container.appendChild(this.renderer.domElement);
 
     // Studio IBL reflections via RoomEnvironment
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    } catch {
+      // Fallback safely on constrained mobile GPUs
+    }
 
     // Lighting rig
-    this.hemiLight = new THREE.HemisphereLight(0x6e86a8, 0x1a1f24, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0x6e86a8, 0x1a1f24, this.isMobile ? 1.05 : 0.85);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffd29d, 2.1);
+    this.keyLight = new THREE.DirectionalLight(0xffd29d, this.isMobile ? 2.25 : 2.1);
     this.keyLight.position.set(9, 16, 10);
-    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.castShadow = useShadows;
     this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.camera.near = 1;
     this.keyLight.shadow.camera.far = 42;
@@ -391,6 +434,10 @@ export class ZombieArEngine {
 
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+    });
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      this.buildEnvironment(this.env);
+      this.onResize();
     });
   }
 
@@ -497,14 +544,23 @@ export class ZombieArEngine {
     this.playerZ = 4.6;
     this.yaw = 0;
     this.pitch = 0.06;
-    // Showcase all 5 distinct sculpted humanoid zombie archetypes in an atmospheric lineup
-    const demoTypes: Array<{ type: ZombieType; x: number; z: number }> = [
-      { type: 'boss', x: 0, z: -3.6 },
-      { type: 'heavy', x: -2.4, z: -1.8 },
-      { type: 'mutant', x: 2.4, z: -1.8 },
-      { type: 'fast', x: -4.2, z: -0.7 },
-      { type: 'normal', x: 4.1, z: -0.8 },
-    ];
+    // Showcase all 5 distinct sculpted humanoid zombie archetypes (tighter spread on portrait mobile)
+    const isPortrait = this.camera.aspect < 1;
+    const demoTypes: Array<{ type: ZombieType; x: number; z: number }> = isPortrait
+      ? [
+          { type: 'boss', x: 0, z: -4.2 },
+          { type: 'heavy', x: -1.65, z: -2.2 },
+          { type: 'mutant', x: 1.65, z: -2.2 },
+          { type: 'fast', x: -2.45, z: -0.9 },
+          { type: 'normal', x: 2.35, z: -0.9 },
+        ]
+      : [
+          { type: 'boss', x: 0, z: -3.6 },
+          { type: 'heavy', x: -2.4, z: -1.8 },
+          { type: 'mutant', x: 2.4, z: -1.8 },
+          { type: 'fast', x: -4.2, z: -0.7 },
+          { type: 'normal', x: 4.1, z: -0.8 },
+        ];
     for (const d of demoTypes) {
       const z = this.spawnZombie(d.type, d.x, d.z);
       z.rig.hpBarGroup.visible = false;
@@ -538,7 +594,7 @@ export class ZombieArEngine {
     this.ammo = def.magSize;
     this.reloading = false;
     this.reloadTimer = 0;
-    this.fireCooldown = Math.min(this.fireCooldown, 0.14);
+    this.fireCooldown = Math.min(this.fireCooldown, 0.04);
 
     if (this.weaponModel) {
       this.weaponAnchor.remove(this.weaponModel);
@@ -567,7 +623,7 @@ export class ZombieArEngine {
     this.muzzleSprite.scale.set(0.32 * def.muzzleScale, 0.32 * def.muzzleScale, 1);
 
     if (changed && this.phase === 'playing') {
-      this.weaponSwitchDip = 0.28;
+      this.weaponSwitchDip = 0.16;
       this.audio.playWeaponSwitch();
     }
     this.emitHud();
@@ -716,10 +772,16 @@ export class ZombieArEngine {
     }
   }
 
+  private getEffectiveReloadTime(): number {
+    const mult = Math.max(0.8, Math.min(2.5, this.settings.reloadSpeed || 1.5));
+    return Math.max(0.26, this.weapon.reloadTime / mult);
+  }
+
   public triggerReload() {
     if (this.phase !== 'playing' || this.reloading || this.ammo >= this.weapon.magSize) return;
     this.reloading = true;
-    this.reloadTimer = this.weapon.reloadTime;
+    this.activeReloadDuration = this.getEffectiveReloadTime();
+    this.reloadTimer = this.activeReloadDuration;
     this.audio.playReload();
     this.emitHud();
   }
@@ -857,16 +919,22 @@ export class ZombieArEngine {
     const plan = buildWavePlan(wave, this.mode);
     this.pendingSpawns = plan.zombies.map((s) => ({ type: s.type, timer: s.delay }));
 
-    const hasBoss = plan.zombies.some((z) => z.type === 'boss');
-    this.audio.setTenseMode(hasBoss || wave >= 5 || this.mode === 'endless');
+    const hasBossZombie = plan.zombies.some((z) => z.type === 'boss');
+    const hasBossDrone = plan.droneTypes.includes('boss_drone');
+    this.audio.setTenseMode(hasBossZombie || hasBossDrone || wave >= 5 || this.mode === 'endless');
 
-    if (hasBoss) {
+    if (hasBossZombie) {
       this.waveBanner = `Wave ${wave} — Boss Encounter`;
       this.bossIntroTitle = wave >= 20 ? 'Apex Siege Titans' : 'Siege Colossus';
       this.bossIntroTimer = 2.8;
       this.audio.playBossIntro();
+    } else if (hasBossDrone) {
+      this.waveBanner = `Wave ${wave} — Boss Drone Detected`;
+      this.bossIntroTitle = 'Dreadnought Boss Drone';
+      this.bossIntroTimer = 2.8;
+      this.audio.playBossIntro();
     } else if (this.mode === 'drone_battle') {
-      this.waveBanner = `Wave ${wave} — ${plan.drones} Drones`;
+      this.waveBanner = `Wave ${wave} — ${plan.drones} Enemy Drones`;
     } else if (wave === 4) {
       this.waveBanner = 'Wave 4 — Fast Infected Detected';
     } else if (wave === 5) {
@@ -878,14 +946,14 @@ export class ZombieArEngine {
     }
     this.waveBannerTimer = 2.6;
 
-    // Spawn hostile drones
-    for (let i = 0; i < plan.drones; i++) {
-      this.spawnDrone(false);
+    // Spawn hostile drones by class
+    for (let i = 0; i < plan.droneTypes.length; i++) {
+      this.spawnDrone(false, plan.droneTypes[i]);
     }
     // Spawn allied drones (ensure up to desired count)
     const currentAllies = this.drones.filter((d) => d.isAlly && !d.dying).length;
     for (let i = currentAllies; i < plan.allies; i++) {
-      this.spawnDrone(true);
+      this.spawnDrone(true, 'striker');
     }
     this.phase = 'playing';
   }
@@ -950,26 +1018,66 @@ export class ZombieArEngine {
     return ent;
   }
 
-  private spawnDrone(isAlly: boolean) {
+  private spawnDrone(isAlly: boolean, droneType: DroneType = 'striker') {
     this.entitySeq += 1;
     const id = `d_${this.entitySeq}`;
-    const rig = createDroneRig(id, isAlly);
+    const rig = createDroneRig(id, isAlly, droneType);
     const angle = Math.random() * Math.PI * 2;
-    const radius = isAlly ? 3.8 + Math.random() * 1.4 : 7.5 + Math.random() * 4.5;
-    const altitude = isAlly ? 2.8 + Math.random() * 0.7 : 2.3 + Math.random() * 1.8;
-    rig.root.position.set(Math.cos(angle) * radius, altitude, Math.sin(angle) * radius);
+    const isBoss = !isAlly && droneType === 'boss_drone';
+    const isHeavy = !isAlly && droneType === 'heavy';
+    const isScout = !isAlly && droneType === 'scout';
+
+    const radius = isAlly
+      ? 3.8 + Math.random() * 1.4
+      : isBoss
+        ? 8.5
+        : isScout
+          ? 5.2 + Math.random() * 3.0
+          : isHeavy
+            ? 8.2 + Math.random() * 2.5
+            : 6.4 + Math.random() * 3.2;
+    const altitude = isAlly
+      ? 2.6 + Math.random() * 0.6
+      : isBoss
+        ? 3.55
+        : isScout
+          ? 1.9 + Math.random() * 1.2
+          : isHeavy
+            ? 2.9 + Math.random() * 0.9
+            : 2.3 + Math.random() * 1.4;
+
+    rig.root.position.set(
+      this.playerX + Math.cos(angle) * radius,
+      altitude,
+      this.playerZ + Math.sin(angle) * radius
+    );
     this.scene.add(rig.root);
 
-    const hp = isAlly ? 220 : Math.round(90 * (1 + (this.wave - 1) * 0.14));
+    const waveScale = 1 + (this.wave - 1) * 0.14;
+    const baseHp = isAlly ? 240 : isBoss ? 1280 : isHeavy ? 260 : isScout ? 72 : 120;
+    const hp = Math.round(baseHp * waveScale);
+    const baseAccentHex = isAlly ? '#14b8a6' : isBoss ? '#ff2a55' : isHeavy ? '#f97316' : isScout ? '#38bdf8' : '#ef4444';
+
     this.drones.push({
       id,
+      droneType,
       rig,
       hp,
       maxHp: hp,
       orbitAngle: angle,
       orbitRadius: radius,
       altitude,
-      fireTimer: 1.2 + Math.random() * 1.6,
+      strafeDir: Math.random() < 0.5 ? 1 : -1,
+      strafeTimer: 2.4 + Math.random() * 3.0,
+      fireTimer: isBoss ? 2.1 : 1.0 + Math.random() * 1.4,
+      attackCharge: 0,
+      fireRate: isBoss ? 1.75 : isHeavy ? 2.5 : isScout ? 1.65 : 2.1,
+      damage: isBoss ? 13 : isHeavy ? 12 : isScout ? 6 : 9,
+      moveSpeed: isBoss ? 0.42 : isHeavy ? 0.36 : isScout ? 0.98 : 0.64,
+      baseAccentHex,
+      stage: 1,
+      activeAbilityLabel: null,
+      abilityLabelTimer: 0,
       hitFlashTimer: 0,
       dying: false,
       deathTimer: 0,
@@ -1158,21 +1266,62 @@ export class ZombieArEngine {
     const d = this.drones.find((e) => e.id === id);
     if (!d || d.dying) return;
     d.hp = Math.max(0, d.hp - dmg);
-    d.hitFlashTimer = 0.1;
-    this.spawnHitParticles(hitPoint, d.hp <= 0, false, '#f59e0b');
-    if (byPlayer) {
-      this.hitmarkerKind = d.hp <= 0 ? 'kill' : 'hit';
-      this.hitmarkerTimer = 0.14;
-      this.audio.playHitmarker(false);
+    d.hitFlashTimer = 0.12;
+    const isBoss = !d.isAlly && d.droneType === 'boss_drone';
+    const isKill = d.hp <= 0;
+
+    // Boss Drone multi-stage transitions
+    if (isBoss && !isKill) {
+      const ratio = d.hp / d.maxHp;
+      const newStage: 1 | 2 | 3 = ratio <= 0.33 ? 3 : ratio <= 0.66 ? 2 : 1;
+      if (newStage > d.stage) {
+        d.stage = newStage;
+        d.moveSpeed *= 1.22;
+        d.fireRate = Math.max(1.1, d.fireRate * 0.8);
+        d.activeAbilityLabel = newStage === 2 ? 'Twin Cannon Surge' : 'Overdrive Barrage';
+        d.abilityLabelTimer = 2.6;
+        this.audio.playBossIntro();
+        const escortCount = newStage === 3 ? 2 : 1;
+        for (let i = 0; i < escortCount; i++) {
+          this.spawnDrone(false, newStage === 3 ? 'striker' : 'scout');
+        }
+      }
     }
-    if (d.hp <= 0) {
+
+    this.spawnHitParticles(hitPoint, isKill, isBoss, isBoss ? '#ff2a55' : '#f59e0b');
+
+    if (byPlayer) {
+      this.hitmarkerKind = isKill ? 'kill' : 'hit';
+      this.hitmarkerTimer = 0.14;
+      this.audio.playHitmarker(isBoss);
+      const proj = hitPoint.clone().project(this.camera);
+      if (proj.z >= -1 && proj.z <= 1) {
+        const x = ((proj.x + 1) / 2) * this.container.clientWidth;
+        const y = ((-proj.y + 1) / 2) * this.container.clientHeight;
+        this.popupSeq += 1;
+        this.callbacks.onDamagePopup({ id: this.popupSeq, x, y, amount: dmg, isHeadshot: isBoss, isKill });
+      }
+    }
+
+    if (isKill) {
       d.dying = true;
-      d.deathTimer = 0.7;
+      d.deathTimer = isBoss ? 1.25 : 0.72;
+      this.audio.playDroneExplode(isBoss);
       if (byPlayer && !d.isAlly) {
-        this.score += 220;
+        this.combo += 1;
+        this.comboTimer = 4.2;
+        const baseScore = isBoss ? 1800 : d.droneType === 'heavy' ? 420 : d.droneType === 'striker' ? 240 : 160;
+        this.score += Math.round(baseScore * (1 + Math.min(1.5, this.combo * 0.08)));
         this.kills += 1;
-        this.coinsEarned += 24;
-        this.xpEarned += 30;
+        if (isBoss) {
+          this.bossesDefeated += 1;
+          this.coinsEarned += 260;
+          this.xpEarned += 380;
+          this.callbacks.onMissionEvent('boss_kills', 1);
+        } else {
+          this.coinsEarned += d.droneType === 'heavy' ? 42 : d.droneType === 'striker' ? 26 : 18;
+          this.xpEarned += d.droneType === 'heavy' ? 48 : d.droneType === 'striker' ? 32 : 22;
+        }
         this.callbacks.onMissionEvent('drone_kills', 1);
         this.callbacks.onMissionEvent('kills', 1);
       }
@@ -1428,11 +1577,13 @@ export class ZombieArEngine {
     this.camera.position.set(this.playerX + sx, 1.65 + sy, this.playerZ);
     this.camera.rotation.set(this.pitch + this.recoilOffset * 0.45, this.yaw, 0);
 
-    this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 11, dt);
-    this.slideKick = THREE.MathUtils.damp(this.slideKick, 0, 18, dt);
-    this.weaponSwitchDip = THREE.MathUtils.damp(this.weaponSwitchDip, 0, 12, dt);
+    this.recoilOffset = THREE.MathUtils.damp(this.recoilOffset, 0, 12, dt);
+    this.slideKick = THREE.MathUtils.damp(this.slideKick, 0, 20, dt);
+    this.weaponSwitchDip = THREE.MathUtils.damp(this.weaponSwitchDip, 0, 22, dt);
 
-    const reloadT = this.reloading ? Math.min(1, 1 - this.reloadTimer / this.weapon.reloadTime) : 0;
+    const reloadT = this.reloading
+      ? Math.min(1, Math.max(0, 1 - this.reloadTimer / Math.max(0.26, this.activeReloadDuration)))
+      : 0;
     const reloadTilt = this.reloading ? -0.68 * Math.sin(reloadT * Math.PI) : 0;
     this.weaponAnchor.position.set(
       0.27 + Math.sin(elapsed * 2.1) * 0.004,
@@ -1470,13 +1621,15 @@ export class ZombieArEngine {
       }
     }
 
-    // Cooldowns & reload
+    // Cooldowns & guaranteed-completion fast reload
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.reloading) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         this.reloading = false;
+        this.reloadTimer = 0;
         this.ammo = this.weapon.magSize;
+        this.emitHud();
       }
     }
     if (this.isFiringHeld && this.weapon.auto && this.phase === 'playing' && !this.reloading && this.fireCooldown <= 0) {
@@ -1852,10 +2005,15 @@ export class ZombieArEngine {
   private updateDrones(dt: number, elapsed: number) {
     for (let i = this.drones.length - 1; i >= 0; i--) {
       const d = this.drones[i];
+      const isBoss = !d.isAlly && d.droneType === 'boss_drone';
       if (d.dying) {
         d.deathTimer -= dt;
-        d.rig.root.position.y -= dt * 4.2;
-        d.rig.chassis.rotation.z += dt * 7;
+        d.rig.root.position.y -= dt * (isBoss ? 2.4 : 4.5);
+        d.rig.chassis.rotation.z += dt * 7.5;
+        d.rig.chassis.rotation.x += dt * 2.8;
+        if (Math.random() < 0.25) {
+          this.spawnHitParticles(d.rig.root.position.clone(), false, isBoss, '#fb923c');
+        }
         if (d.deathTimer <= 0) {
           this.scene.remove(d.rig.root);
           this.drones.splice(i, 1);
@@ -1863,18 +2021,62 @@ export class ZombieArEngine {
         continue;
       }
 
-      for (const r of d.rig.rotors) r.rotation.z += dt * 26;
-      d.orbitAngle += dt * (d.isAlly ? 0.65 : 0.45);
-      const tx = (d.isAlly ? this.playerX : 0) + Math.cos(d.orbitAngle) * d.orbitRadius;
-      const tz = (d.isAlly ? this.playerZ : 0) + Math.sin(d.orbitAngle) * d.orbitRadius;
-      const ty = d.altitude + Math.sin(elapsed * 2.1 + i) * 0.25;
-      d.rig.root.position.x = THREE.MathUtils.damp(d.rig.root.position.x, tx, 2.5, dt);
-      d.rig.root.position.z = THREE.MathUtils.damp(d.rig.root.position.z, tz, 2.5, dt);
-      d.rig.root.position.y = THREE.MathUtils.damp(d.rig.root.position.y, ty, 3, dt);
+      // Spin ducted turbines & Boss Drone shield ring
+      for (const r of d.rig.rotors) r.rotation.y += dt * (isBoss ? 22 : 30);
+      if (d.rig.shieldRing) {
+        d.rig.shieldRing.rotation.z += dt * (1.2 + d.stage * 0.6);
+        d.rig.shieldRing.rotation.x = Math.PI / 2 + Math.sin(elapsed * 2.2) * 0.14;
+      }
 
+      // Hit flash feedback on accent glow
+      if (d.hitFlashTimer > 0) {
+        d.hitFlashTimer -= dt;
+        d.rig.accentMat.emissive.set('#ffffff');
+        d.rig.accentMat.emissiveIntensity = d.hitFlashTimer > 0 ? 3.2 : 2.1;
+      } else if (d.attackCharge > 0) {
+        d.rig.accentMat.emissive.set(d.baseAccentHex);
+        d.rig.accentMat.emissiveIntensity = 2.1 + Math.sin(elapsed * 28) * 1.4;
+      } else {
+        d.rig.accentMat.emissive.set(d.baseAccentHex);
+        d.rig.accentMat.emissiveIntensity = 2.1;
+      }
+
+      if (d.abilityLabelTimer > 0) {
+        d.abilityLabelTimer -= dt;
+        if (d.abilityLabelTimer <= 0) d.activeAbilityLabel = null;
+      }
+
+      // Intelligent strafing, direction reversal & player-tracking flight AI
+      d.strafeTimer -= dt;
+      if (d.strafeTimer <= 0) {
+        d.strafeDir = d.strafeDir === 1 ? -1 : 1;
+        d.strafeTimer = d.droneType === 'scout' ? 1.8 + Math.random() * 2.0 : 2.8 + Math.random() * 3.2;
+      }
+      d.orbitAngle += dt * d.moveSpeed * d.strafeDir;
+
+      const anchorX = this.playerX;
+      const anchorZ = this.playerZ;
+      const radiusBob = d.droneType === 'scout' ? Math.sin(elapsed * 1.8 + i) * 1.3 : Math.sin(elapsed * 0.9 + i) * 0.65;
+      const desiredX = THREE.MathUtils.clamp(
+        anchorX + Math.cos(d.orbitAngle) * (d.orbitRadius + radiusBob),
+        -SAFE_ARENA_RADIUS + 1.4,
+        SAFE_ARENA_RADIUS - 1.4
+      );
+      const desiredZ = THREE.MathUtils.clamp(
+        anchorZ + Math.sin(d.orbitAngle) * (d.orbitRadius + radiusBob),
+        -SAFE_ARENA_RADIUS + 1.4,
+        SAFE_ARENA_RADIUS - 1.4
+      );
+      const desiredY = d.altitude + Math.sin(elapsed * (d.droneType === 'scout' ? 3.2 : 1.9) + i) * 0.34;
+
+      d.rig.root.position.x = THREE.MathUtils.damp(d.rig.root.position.x, desiredX, isBoss ? 1.6 : 2.8, dt);
+      d.rig.root.position.z = THREE.MathUtils.damp(d.rig.root.position.z, desiredZ, isBoss ? 1.6 : 2.8, dt);
+      d.rig.root.position.y = THREE.MathUtils.damp(d.rig.root.position.y, desiredY, 3.0, dt);
+
+      const barHalf = isBoss ? 0.855 : d.droneType === 'heavy' ? 0.47 : 0.36;
       const ratio = Math.max(0.001, d.hp / d.maxHp);
       d.rig.hpBarFill.scale.x = ratio;
-      d.rig.hpBarFill.position.x = -((1 - ratio) * 0.38);
+      d.rig.hpBarFill.position.x = -((1 - ratio) * barHalf);
       d.rig.hpBarGroup.lookAt(this.camera.position);
 
       d.fireTimer -= dt;
@@ -1883,28 +2085,39 @@ export class ZombieArEngine {
         if (targetZombie) {
           d.rig.chassis.lookAt(targetZombie.rig.root.position.x, 1.4, targetZombie.rig.root.position.z);
           if (d.fireTimer <= 0) {
-            d.fireTimer = 1.15;
+            d.fireTimer = 1.1;
             const aimPt = targetZombie.rig.root.position.clone().add(_vB.set(0, 1.4, 0));
             this.spawnTracer(d.rig.root.position.clone(), aimPt, '#14b8a6');
             this.damageZombie(targetZombie.id, 30, false, aimPt);
           }
         }
       } else {
-        // Hostile drone targets zombies in Drone vs Zombie, or player in Drone Battle
         const zombieTarget = this.mode === 'drone_vs_zombie' ? this.zombies.find((z) => !z.dying) : undefined;
         if (zombieTarget) {
           d.rig.chassis.lookAt(zombieTarget.rig.root.position.x, 1.3, zombieTarget.rig.root.position.z);
           if (d.fireTimer <= 0) {
-            d.fireTimer = 1.6;
+            d.fireTimer = d.fireRate;
             const aimPt = zombieTarget.rig.root.position.clone().add(_vB.set(0, 1.3, 0));
-            this.spawnTracer(d.rig.root.position.clone(), aimPt, '#ef4444');
+            this.spawnTracer(d.rig.root.position.clone(), aimPt, d.baseAccentHex);
             this.damageZombie(zombieTarget.id, 22, false, aimPt);
           }
         } else {
           d.rig.chassis.lookAt(this.camera.position);
+          d.attackCharge = d.fireTimer < 0.45 ? 1 : 0;
           if (d.fireTimer <= 0) {
-            d.fireTimer = Math.max(1.4, 2.7 - this.wave * 0.12);
-            this.spawnEnemyProjectile(d.rig.root.position.clone(), this.camera.position.clone(), '#ef4444', 12.5, 9);
+            d.attackCharge = 0;
+            d.fireTimer = Math.max(isBoss ? 1.05 : 1.25, d.fireRate - this.wave * 0.08);
+            this.audio.playDroneFire(isBoss);
+            const from = d.rig.root.position.clone();
+            const target = this.camera.position.clone();
+            if (isBoss) {
+              // Boss Dreadnought fires twin spread plasma bolts
+              const rightOffset = new THREE.Vector3(0.65, -0.2, 0).applyQuaternion(d.rig.chassis.quaternion);
+              this.spawnEnemyProjectile(from.clone().add(rightOffset), target, '#ff2a55', 14.5, d.damage);
+              this.spawnEnemyProjectile(from.clone().sub(rightOffset), target, '#ff2a55', 14.5, d.damage);
+            } else {
+              this.spawnEnemyProjectile(from, target, d.baseAccentHex, d.droneType === 'scout' ? 14.5 : 12.5, d.damage);
+            }
           }
         }
       }
@@ -1960,6 +2173,7 @@ export class ZombieArEngine {
   private emitHud() {
     const aliveZombies = this.zombies.filter((z) => !z.dying);
     const activeBoss = aliveZombies.find((z) => z.type === 'boss');
+    const activeBossDrone = this.drones.find((d) => !d.isAlly && !d.dying && d.droneType === 'boss_drone');
     const boss: BossHudState | null = activeBoss
       ? {
           name: activeBoss.stage === 3 ? 'Siege Colossus · Overdrive' : activeBoss.stage === 2 ? 'Siege Colossus · Breached' : 'Siege Colossus',
@@ -1968,7 +2182,20 @@ export class ZombieArEngine {
           stage: activeBoss.stage,
           abilityLabel: activeBoss.activeAbilityLabel,
         }
-      : null;
+      : activeBossDrone
+        ? {
+            name:
+              activeBossDrone.stage === 3
+                ? 'Dreadnought Drone · Overdrive'
+                : activeBossDrone.stage === 2
+                  ? 'Dreadnought Drone · Shield Surge'
+                  : 'Dreadnought Boss Drone',
+            hp: activeBossDrone.hp,
+            maxHp: activeBossDrone.maxHp,
+            stage: activeBossDrone.stage,
+            abilityLabel: activeBossDrone.activeAbilityLabel,
+          }
+        : null;
 
     this.callbacks.onHudUpdate({
       phase: this.phase,
@@ -1989,7 +2216,9 @@ export class ZombieArEngine {
       ammo: this.ammo,
       magSize: this.weapon.magSize,
       reloading: this.reloading,
-      reloadProgress: this.reloading ? Math.min(1, 1 - this.reloadTimer / this.weapon.reloadTime) : 0,
+      reloadProgress: this.reloading
+        ? Math.min(1, Math.max(0, 1 - this.reloadTimer / Math.max(0.26, this.activeReloadDuration)))
+        : 0,
       hitmarkerKind: this.hitmarkerKind,
       damageFlash: this.damageFlash,
       boss,
@@ -2009,10 +2238,9 @@ export class ZombieArEngine {
 
   // ---- Input Binding ----
   private onResize = () => {
-    const w = Math.max(320, this.container.clientWidth || window.innerWidth);
+    const w = Math.max(280, this.container.clientWidth || window.innerWidth);
     const h = Math.max(240, this.container.clientHeight || window.innerHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.updateCameraFov(w, h);
     this.renderer.setSize(w, h);
   };
 
@@ -2058,6 +2286,7 @@ export class ZombieArEngine {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.aimNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     this.aimNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this.lookPointerId = e.pointerId;
     this.isDraggingLook = true;
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.lastPointerPos = { x: e.clientX, y: e.clientY };
@@ -2078,6 +2307,8 @@ export class ZombieArEngine {
       return;
     }
 
+    if (this.lookPointerId !== null && e.pointerId !== this.lookPointerId) return;
+
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.aimNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     this.aimNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -2093,6 +2324,7 @@ export class ZombieArEngine {
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (this.lookPointerId !== null && e.pointerId !== this.lookPointerId) return;
     if (this.phase === 'playing' && !this.pointerLocked && this.isDraggingLook) {
       if (this.pointerMovedDist < 10 && !this.weapon.auto) {
         const rect = this.renderer.domElement.getBoundingClientRect();
@@ -2101,6 +2333,7 @@ export class ZombieArEngine {
         this.fireShot(true);
       }
     }
+    this.lookPointerId = null;
     this.isDraggingLook = false;
     this.isFiringHeld = false;
   };
@@ -2112,13 +2345,19 @@ export class ZombieArEngine {
 
   private bindEvents() {
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.onResize());
+      this.resizeObserver.observe(this.container);
+    }
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
   }
 
   public dispose() {
@@ -2126,13 +2365,17 @@ export class ZombieArEngine {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     if (this.arStream) {
       this.arStream.getTracks().forEach((t) => t.stop());
     }

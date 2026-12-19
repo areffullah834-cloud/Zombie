@@ -70,9 +70,9 @@ const MODE_CARDS: Array<{
   },
   {
     mode: 'drone_battle',
-    title: 'Drone Battle Mode',
-    subtitle: 'Classic tactical defense against agile combat quadcopter squadrons.',
-    meta: 'Aerial combat · Legacy mode',
+    title: 'Drone Survival Mode',
+    subtitle: 'Battle flying Scout, Striker, Heavy gunships, and the 3-stage Dreadnought Boss Drone.',
+    meta: '4 drone classes · Boss every 3 waves',
     image: '/src/assets/images/drone_battle_banner_1797689544377.jpg',
   },
   {
@@ -141,7 +141,7 @@ export function Dashboard({
   const unclaimedCount = profile.missions.filter((m) => m.progress >= m.target && !m.claimed).length;
 
   return (
-    <div className="relative z-10 min-h-screen w-full overflow-y-auto bg-gradient-to-b from-[#090b0f]/86 via-[#090b0f]/80 to-[#090b0f]/94">
+    <div className="relative z-10 h-[100dvh] w-full overflow-y-auto bg-gradient-to-b from-[#090b0f]/86 via-[#090b0f]/80 to-[#090b0f]/94">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 border-b border-white/8 bg-[#090b0f]/94">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-4">
@@ -356,6 +356,21 @@ export function Dashboard({
                     value={profile.settings.sensitivity}
                     onChange={(e) => onUpdateSettings({ sensitivity: Number(e.target.value) })}
                     className="mt-1 w-full accent-amber-500"
+                  />
+                </label>
+                <label className="block">
+                  <div className="flex justify-between">
+                    <span>Reload Speed</span>
+                    <span className="font-mono-num text-white">{(profile.settings.reloadSpeed ?? 1.5).toFixed(1)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.0}
+                    max={2.5}
+                    step={0.1}
+                    value={profile.settings.reloadSpeed ?? 1.5}
+                    onChange={(e) => onUpdateSettings({ reloadSpeed: Number(e.target.value) })}
+                    className="mt-1 w-full accent-teal-400"
                   />
                 </label>
               </div>

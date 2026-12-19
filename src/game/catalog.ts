@@ -1,4 +1,4 @@
-import { EnvironmentDef, MissionDef, ZombieSkinDef, ZombieType } from '../types/game';
+import { DroneType, EnvironmentDef, MissionDef, ZombieSkinDef, ZombieType } from '../types/game';
 export { ALL_WEAPON_IDS, getWeaponById, QUICK_SLOT_WEAPON_IDS, WEAPON_CATEGORIES, WEAPONS } from './weaponCatalog';
 
 export const ENVIRONMENTS: EnvironmentDef[] = [
@@ -132,12 +132,36 @@ export interface WaveSpawnPlan {
   delay: number;
 }
 
-export function buildWavePlan(wave: number, mode: string): { zombies: WaveSpawnPlan[]; drones: number; allies: number } {
+export function buildWavePlan(
+  wave: number,
+  mode: string
+): { zombies: WaveSpawnPlan[]; drones: number; droneTypes: DroneType[]; allies: number } {
   const zombies: WaveSpawnPlan[] = [];
   if (mode === 'drone_battle') {
+    const droneTypes: DroneType[] = [];
+    if (wave === 1) {
+      droneTypes.push('scout', 'scout', 'scout', 'striker');
+    } else if (wave === 2) {
+      droneTypes.push('scout', 'scout', 'striker', 'striker', 'heavy');
+    } else if (wave % 3 === 0) {
+      droneTypes.push('boss_drone');
+      const escorts = Math.min(6, 2 + Math.floor(wave / 2));
+      for (let i = 0; i < escorts; i++) {
+        droneTypes.push(i % 3 === 0 ? 'heavy' : i % 2 === 0 ? 'striker' : 'scout');
+      }
+    } else {
+      const count = Math.min(12, 4 + wave * 2);
+      for (let i = 0; i < count; i++) {
+        const r = Math.random();
+        if (wave >= 4 && r < 0.28) droneTypes.push('heavy');
+        else if (r < 0.65) droneTypes.push('striker');
+        else droneTypes.push('scout');
+      }
+    }
     return {
       zombies: [],
-      drones: Math.min(12, 3 + wave * 2),
+      drones: droneTypes.length,
+      droneTypes,
       allies: 0,
     };
   }
@@ -151,7 +175,7 @@ export function buildWavePlan(wave: number, mode: string): { zombies: WaveSpawnP
         delay: 2.8 + i * 1.4,
       });
     }
-    return { zombies, drones: 0, allies: 0 };
+    return { zombies, drones: 0, droneTypes: [], allies: 0 };
   }
 
   if (mode === 'drone_vs_zombie') {
@@ -163,9 +187,14 @@ export function buildWavePlan(wave: number, mode: string): { zombies: WaveSpawnP
       zombies.push({ type, delay: i * 0.75 });
     }
     if (wave % 5 === 0) zombies.push({ type: 'boss', delay: 2.0 });
+    const droneCount = Math.min(5, 1 + Math.floor(wave / 2));
+    const droneTypes: DroneType[] = Array.from({ length: droneCount }, (_, i) =>
+      wave >= 4 && i === 0 ? 'heavy' : i % 2 === 0 ? 'scout' : 'striker'
+    );
     return {
       zombies,
-      drones: Math.min(5, 1 + Math.floor(wave / 2)),
+      drones: droneTypes.length,
+      droneTypes,
       allies: 2,
     };
   }
@@ -209,7 +238,7 @@ export function buildWavePlan(wave: number, mode: string): { zombies: WaveSpawnP
     }
   }
 
-  return { zombies, drones: 0, allies: 0 };
+  return { zombies, drones: 0, droneTypes: [], allies: 0 };
 }
 
 export function generateDailyMissions(dateKey: string): MissionDef[] {

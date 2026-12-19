@@ -48,6 +48,7 @@ export function createDefaultProfile(): PlayerProfile {
       sfxVolume: 0.75,
       musicVolume: 0.35,
       sensitivity: 1.0,
+      reloadSpeed: 1.5,
       autoFireOnTarget: false,
       arCameraPreferred: false,
       pointerLockPreferred: false,
@@ -77,6 +78,10 @@ export function loadProfile(): PlayerProfile {
       settings: {
         ...defaults.settings,
         ...(parsed.settings ?? {}),
+        reloadSpeed:
+          typeof parsed.settings?.reloadSpeed === 'number' && Number.isFinite(parsed.settings.reloadSpeed)
+            ? Math.max(0.8, Math.min(2.5, parsed.settings.reloadSpeed))
+            : defaults.settings.reloadSpeed,
       },
     };
   } catch {

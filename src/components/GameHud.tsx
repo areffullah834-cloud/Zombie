@@ -44,7 +44,7 @@ const MODE_LABELS: Record<GameMode, string> = {
   survival: 'Zombie Survival',
   endless: 'Endless Waves',
   boss_challenge: 'Boss Challenge',
-  drone_battle: 'Drone Battle',
+  drone_battle: 'Drone Survival',
   drone_vs_zombie: 'Drone vs Zombie',
   multiplayer: 'Multiplayer Survival',
   coop: 'Friends Co-op',
@@ -146,7 +146,7 @@ export function GameHud({
           </div>
         </div>
 
-        {/* Center Boss Health Bar */}
+        {/* Center Boss Health Bar (Desktop) */}
         {hud.boss && (
           <div className="hidden w-full max-w-md rounded-lg border border-red-500/40 bg-[#0b0e14]/90 px-4 py-2.5 md:block">
             <div className="flex items-center justify-between text-xs">
@@ -187,6 +187,19 @@ export function GameHud({
           </button>
         </div>
       </div>
+
+      {/* Compact Boss Health Bar (Mobile) */}
+      {hud.boss && (
+        <div className="pointer-events-none mx-auto mt-2 max-w-[92vw] rounded-lg border border-red-500/40 bg-[#0b0e14]/90 px-3 py-1.5 md:hidden">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-display font-semibold text-red-400">{hud.boss.name}</span>
+            <span className="font-mono-num text-slate-300">S{hud.boss.stage} · {Math.ceil(hud.boss.hp)}</span>
+          </div>
+          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-sm bg-slate-800">
+            <div className="h-full bg-red-500 transition-[width] duration-100" style={{ width: `${bossPct}%` }} />
+          </div>
+        </div>
+      )}
 
       {/* Wave / Boss Intro Banner */}
       {(hud.bossIntroTitle || hud.waveBanner) && hud.phase !== 'paused' && hud.phase !== 'gameover' && (
@@ -247,43 +260,59 @@ export function GameHud({
 
       {/* Mobile Touch Movement & Fire Controls */}
       {hud.phase === 'playing' && (
-        <div className="pointer-events-auto fixed bottom-28 left-4 flex items-center gap-2 sm:hidden">
+        <div className="pointer-events-auto fixed bottom-32 left-3 flex touch-none items-center gap-2 sm:hidden">
           <div className="grid grid-cols-3 gap-1">
             <div />
             <button
               type="button"
-              onPointerDown={() => onVirtualMove(0, 1)}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onVirtualMove(0, 1);
+              }}
               onPointerUp={() => onVirtualMove(0, 0)}
+              onPointerCancel={() => onVirtualMove(0, 0)}
               onPointerLeave={() => onVirtualMove(0, 0)}
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/85 text-xs font-semibold text-white"
+              className="flex h-11 w-11 touch-none items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/88 text-xs font-semibold text-white active:bg-amber-500/30"
             >
               W
             </button>
             <div />
             <button
               type="button"
-              onPointerDown={() => onVirtualMove(-1, 0)}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onVirtualMove(-1, 0);
+              }}
               onPointerUp={() => onVirtualMove(0, 0)}
+              onPointerCancel={() => onVirtualMove(0, 0)}
               onPointerLeave={() => onVirtualMove(0, 0)}
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/85 text-xs font-semibold text-white"
+              className="flex h-11 w-11 touch-none items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/88 text-xs font-semibold text-white active:bg-amber-500/30"
             >
               A
             </button>
             <button
               type="button"
-              onPointerDown={() => onVirtualMove(0, -1)}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onVirtualMove(0, -1);
+              }}
               onPointerUp={() => onVirtualMove(0, 0)}
+              onPointerCancel={() => onVirtualMove(0, 0)}
               onPointerLeave={() => onVirtualMove(0, 0)}
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/85 text-xs font-semibold text-white"
+              className="flex h-11 w-11 touch-none items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/88 text-xs font-semibold text-white active:bg-amber-500/30"
             >
               S
             </button>
             <button
               type="button"
-              onPointerDown={() => onVirtualMove(1, 0)}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onVirtualMove(1, 0);
+              }}
               onPointerUp={() => onVirtualMove(0, 0)}
+              onPointerCancel={() => onVirtualMove(0, 0)}
               onPointerLeave={() => onVirtualMove(0, 0)}
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/85 text-xs font-semibold text-white"
+              className="flex h-11 w-11 touch-none items-center justify-center rounded-lg border border-white/15 bg-[#0b0e14]/88 text-xs font-semibold text-white active:bg-amber-500/30"
             >
               D
             </button>
@@ -292,14 +321,28 @@ export function GameHud({
       )}
 
       {hud.phase === 'playing' && (
-        <div className="pointer-events-auto fixed bottom-28 right-4 flex flex-col gap-2 sm:hidden">
+        <div className="pointer-events-auto fixed bottom-32 right-3 flex touch-none flex-col items-center gap-2 sm:hidden">
           <button
             type="button"
-            onPointerDown={() => onFireHeld(true)}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onReload();
+            }}
+            className="flex h-10 w-10 touch-none items-center justify-center rounded-full border border-white/20 bg-[#0b0e14]/88 text-[10px] font-semibold text-slate-200 active:bg-slate-700"
+            aria-label="Reload weapon"
+          >
+            R
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onFireHeld(true);
+            }}
             onPointerUp={() => onFireHeld(false)}
+            onPointerCancel={() => onFireHeld(false)}
             onPointerLeave={() => onFireHeld(false)}
-            onClick={onFire}
-            className="flex h-14 w-14 items-center justify-center rounded-full border border-amber-400/70 bg-amber-500/90 text-slate-950 font-bold"
+            className="flex h-15 w-15 touch-none items-center justify-center rounded-full border border-amber-400/70 bg-amber-500/92 text-slate-950 font-bold active:scale-95"
             aria-label="Fire weapon"
           >
             <Crosshair className="h-6 w-6" />

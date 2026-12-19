@@ -7,7 +7,7 @@ export interface WeaponMaterialSet {
   polymer: THREE.MeshStandardMaterial;
   accent: THREE.MeshStandardMaterial;
   barrel: THREE.MeshStandardMaterial;
-  lens: THREE.MeshPhysicalMaterial;
+  lens: THREE.MeshStandardMaterial;
   rubber: THREE.MeshStandardMaterial;
   brass: THREE.MeshStandardMaterial;
   wood: THREE.MeshStandardMaterial;
@@ -303,16 +303,14 @@ export function getWeaponMaterials(finish: WeaponFinish, accentColor: string): W
     baseMatCache.set(accentKey, accent);
   }
 
-  const lens = new THREE.MeshPhysicalMaterial({
+  const lens = new THREE.MeshStandardMaterial({
     color: accentColor,
     emissive: accentColor,
-    emissiveIntensity: 0.55,
-    roughness: 0.06,
-    metalness: 0.1,
-    transmission: 0.55,
+    emissiveIntensity: 0.75,
+    roughness: 0.08,
+    metalness: 0.85,
     transparent: true,
-    opacity: 0.78,
-    clearcoat: 1.0,
+    opacity: 0.72,
   });
 
   return { primary, metal, polymer, accent, barrel, lens, rubber, brass, wood };

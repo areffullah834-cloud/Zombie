@@ -75,6 +75,8 @@ export default function App() {
   const [activeRoom, setActiveRoom] = useState<MultiplayerRoomInfo | null>(null);
   const [myPlayerId, setMyPlayerId] = useState<string | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
+  const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+  const [mpBusy, setMpBusy] = useState(false);
 
   const profileRef = useRef(profile);
   profileRef.current = profile;
@@ -213,13 +215,28 @@ export default function App() {
     profile.settings,
   ]);
 
-  // WebSocket helper
+  // WebSocket helper with explicit status, timeout, and error reporting
   const ensureSocket = useCallback((): WebSocket => {
-    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
-      return wsRef.current;
+    const existing = wsRef.current;
+    if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
+      return existing;
     }
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    setWsStatus('connecting');
     const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+    ws.onopen = () => {
+      if (wsRef.current === ws) {
+        setWsStatus('connected');
+        setMpError((prev) => (prev?.includes('connecting') || prev?.includes('Connection') ? null : prev));
+      }
+    };
+    ws.onerror = () => {
+      if (wsRef.current === ws) {
+        setWsStatus('error');
+        setMpBusy(false);
+        setMpError('Connection to multiplayer server failed. Tap Retry to reconnect.');
+      }
+    };
     ws.onmessage = (event) => {
       let msg: Record<string, unknown>;
       try {
@@ -232,10 +249,12 @@ export default function App() {
         const pid = String(msg.playerId);
         myIdRef.current = pid;
         setMyPlayerId(pid);
+        setWsStatus('connected');
       } else if (type === 'room:joined') {
         const room = msg.room as MultiplayerRoomInfo;
         setActiveRoom(room);
         setMpError(null);
+        setMpBusy(false);
         engineRef.current?.setTeammates(room.players, myIdRef.current);
         if (Array.isArray(msg.chat)) {
           roomChatRef.current = msg.chat as HudSnapshot['roomChat'];
@@ -244,14 +263,17 @@ export default function App() {
       } else if (type === 'room:update') {
         const room = msg.room as MultiplayerRoomInfo;
         setActiveRoom(room);
+        setMpBusy(false);
         engineRef.current?.setTeammates(room.players, myIdRef.current);
       } else if (type === 'room:error') {
+        setMpBusy(false);
         setMpError(String(msg.message ?? 'Unable to join room.'));
       } else if (type === 'match:started') {
         const room = msg.room as MultiplayerRoomInfo;
         const enemies = (msg.enemies as NetworkEnemyState[]) ?? [];
         setActiveRoom(room);
         setMpLobbyMode(null);
+        setMpBusy(false);
         setLeaderboardSubmitted(false);
         engineRef.current?.startGame(room.mode, { roomCode: room.code, networkEnemies: enemies });
         engineRef.current?.setTeammates(room.players, myIdRef.current);
@@ -292,20 +314,83 @@ export default function App() {
       }
     };
     ws.onclose = () => {
-      wsRef.current = null;
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+        setWsStatus('idle');
+        setMpBusy(false);
+      }
     };
     wsRef.current = ws;
     return ws;
   }, []);
 
   const sendWs = useCallback(
-    (payload: Record<string, unknown>) => {
-      const ws = ensureSocket();
-      const sendNow = () => ws.send(JSON.stringify(payload));
+    (payload: Record<string, unknown>, expectAck = false) => {
+      let ws: WebSocket;
+      try {
+        ws = ensureSocket();
+      } catch {
+        setWsStatus('error');
+        setMpBusy(false);
+        setMpError('Unable to open multiplayer connection. Please retry.');
+        return;
+      }
+
+      if (expectAck) {
+        setMpBusy(true);
+        setMpError(null);
+      }
+
+      const sendNow = () => {
+        try {
+          ws.send(JSON.stringify(payload));
+        } catch {
+          setMpBusy(false);
+          setMpError('Failed to send request to server. Please retry.');
+        }
+      };
+
       if (ws.readyState === WebSocket.OPEN) {
         sendNow();
+        if (expectAck) {
+          window.setTimeout(() => {
+            setMpBusy((prev) => {
+              if (prev) setMpError((cur) => cur ?? 'Server took too long to respond. Please retry.');
+              return false;
+            });
+          }, 8000);
+        }
       } else {
-        ws.addEventListener('open', sendNow, { once: true });
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          setMpBusy(false);
+          setWsStatus('error');
+          setMpError('Timed out connecting to multiplayer server. Check connection and retry.');
+        }, 8000);
+
+        ws.addEventListener(
+          'open',
+          () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            sendNow();
+          },
+          { once: true }
+        );
+        ws.addEventListener(
+          'close',
+          () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            setMpBusy(false);
+            setMpError('Connection closed before request completed. Tap Retry to reconnect.');
+          },
+          { once: true }
+        );
       }
     },
     [ensureSocket]
@@ -418,7 +503,7 @@ export default function App() {
   }, [leaderboardSubmitted, hud, profile.callsign]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#090b0f]">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#090b0f]">
       {/* Live AR Camera Passthrough Layer (behind transparent WebGL canvas) */}
       <video
         ref={videoRef}
@@ -509,16 +594,31 @@ export default function App() {
           activeRoom={activeRoom}
           myPlayerId={myPlayerId}
           connectionError={mpError}
+          wsStatus={wsStatus}
+          isBusy={mpBusy}
+          onRetryConnect={() => {
+            setMpError(null);
+            if (wsRef.current) {
+              wsRef.current.close();
+              wsRef.current = null;
+            }
+            ensureSocket();
+          }}
           onCreateRoom={(roomName, mode, isPrivate) =>
-            sendWs({ type: 'room:create', roomName, mode, isPrivate, playerName: profile.callsign })
+            sendWs({ type: 'room:create', roomName, mode, isPrivate, playerName: profile.callsign }, true)
           }
-          onJoinRoom={(code) => sendWs({ type: 'room:join', code, playerName: profile.callsign })}
+          onJoinRoom={(code) => sendWs({ type: 'room:join', code, playerName: profile.callsign }, true)}
+          onToggleReady={() => sendWs({ type: 'room:ready' })}
           onLeaveRoom={() => {
             sendWs({ type: 'room:leave' });
             setActiveRoom(null);
+            setMpBusy(false);
           }}
-          onStartMatch={() => sendWs({ type: 'room:start' })}
-          onClose={() => setMpLobbyMode(null)}
+          onStartMatch={() => sendWs({ type: 'room:start' }, true)}
+          onClose={() => {
+            setMpBusy(false);
+            setMpLobbyMode(null);
+          }}
         />
       )}
     </div>

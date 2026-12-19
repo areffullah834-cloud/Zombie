@@ -9,6 +9,8 @@ export type GameMode =
 
 export type ZombieType = 'normal' | 'fast' | 'heavy' | 'mutant' | 'boss';
 
+export type DroneType = 'scout' | 'striker' | 'heavy' | 'boss_drone';
+
 export type EnvironmentId = 'courtyard' | 'biohazard_lab' | 'night_street' | 'warehouse';
 
 export type ZombieSkinId = 'classic' | 'frostbite' | 'hazmat' | 'scorched';
@@ -194,6 +196,7 @@ export interface GameSettings {
   sfxVolume: number;
   musicVolume: number;
   sensitivity: number;
+  reloadSpeed: number; // multiplier: 1.0x - 2.5x
   autoFireOnTarget: boolean;
   arCameraPreferred: boolean;
   pointerLockPreferred: boolean;
@@ -290,6 +293,7 @@ export interface RemotePlayerSummary {
   kills: number;
   health: number;
   isHost: boolean;
+  ready?: boolean;
   x: number;
   z: number;
   yaw: number;

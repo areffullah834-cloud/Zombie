@@ -34,6 +34,7 @@ interface RoomPlayer {
   kills: number;
   health: number;
   isHost: boolean;
+  ready: boolean;
   x: number;
   z: number;
   yaw: number;
@@ -174,6 +175,7 @@ function serializeRoom(room: GameRoom) {
       kills: p.kills,
       health: p.health,
       isHost: p.isHost,
+      ready: p.ready,
       x: p.x,
       z: p.z,
       yaw: p.yaw,
@@ -274,10 +276,38 @@ async function startServer() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+
+  // Heartbeat keepalive so mobile browsers and reverse proxies don't drop idle sockets
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        // Ignore ping errors on closing sockets
+      }
+    }
+  }, 25_000);
+  wss.on('close', () => clearInterval(heartbeat));
 
   wss.on('connection', (ws) => {
     const playerId = crypto.randomUUID();
     let activeRoomCode: string | null = null;
+    aliveSockets.set(ws, true);
+
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
+
+    ws.on('error', () => {
+      leaveCurrentRoom(playerId, activeRoomCode);
+      activeRoomCode = null;
+    });
 
     sendJson(ws, { type: 'session:ready', playerId });
 
@@ -316,6 +346,7 @@ async function startServer() {
           kills: 0,
           health: 100,
           isHost: true,
+          ready: true,
           x: 0,
           z: 0,
           yaw: 0,
@@ -329,16 +360,22 @@ async function startServer() {
 
       if (type === 'room:join') {
         const code = sanitizeText(msg.code, 8, '').toUpperCase();
+        if (!code || code.length < 4) {
+          sendJson(ws, { type: 'room:error', message: 'Please enter a valid 5-character room code.' });
+          return;
+        }
         const room = rooms.get(code);
         if (!room) {
-          sendJson(ws, { type: 'room:error', message: 'Room code not found.' });
+          sendJson(ws, { type: 'room:error', message: `Room "${code}" was not found. Check the code and try again.` });
           return;
         }
-        if (room.players.size >= 4) {
-          sendJson(ws, { type: 'room:error', message: 'Room is full (4/4).' });
+        if (room.players.size >= 4 && !room.players.has(playerId)) {
+          sendJson(ws, { type: 'room:error', message: 'Room is full (4/4 players connected).' });
           return;
         }
-        leaveCurrentRoom(playerId, activeRoomCode);
+        if (activeRoomCode && activeRoomCode !== code) {
+          leaveCurrentRoom(playerId, activeRoomCode);
+        }
         const offset = room.players.size * 1.4 - 1.4;
         const player: RoomPlayer = {
           id: playerId,
@@ -348,6 +385,7 @@ async function startServer() {
           kills: 0,
           health: 100,
           isHost: false,
+          ready: false,
           x: offset,
           z: 0,
           yaw: 0,
@@ -377,8 +415,17 @@ async function startServer() {
       const player = room.players.get(playerId);
       if (!player) return;
 
+      if (type === 'room:ready') {
+        player.ready = typeof msg.ready === 'boolean' ? msg.ready : !player.ready;
+        broadcast(room, { type: 'room:update', room: serializeRoom(room) });
+        return;
+      }
+
       if (type === 'room:start') {
-        if (!player.isHost) return;
+        if (!player.isHost) {
+          sendJson(ws, { type: 'room:error', message: 'Only the room host can start the match.' });
+          return;
+        }
         room.status = 'playing';
         room.wave = 1;
         room.enemies.clear();

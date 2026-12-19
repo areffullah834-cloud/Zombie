@@ -359,6 +359,40 @@ export class AudioEngine {
     this.playNoiseBurst(0.16, 420, 0.26 * this.sfxVolume, 'lowpass');
   }
 
+  public playDroneFire(isBoss: boolean) {
+    if (!this.ctx || !this.unlocked || this.sfxVolume <= 0.01) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = isBoss ? 'sawtooth' : 'square';
+    osc.frequency.setValueAtTime(isBoss ? 520 : 980, now);
+    osc.frequency.exponentialRampToValueAtTime(isBoss ? 110 : 280, now + (isBoss ? 0.2 : 0.09));
+    gain.gain.setValueAtTime((isBoss ? 0.18 : 0.08) * this.sfxVolume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (isBoss ? 0.22 : 0.1));
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + (isBoss ? 0.24 : 0.11));
+  }
+
+  public playDroneExplode(isBoss: boolean) {
+    if (!this.ctx || !this.unlocked || this.sfxVolume <= 0.01) return;
+    const now = this.ctx.currentTime;
+    const dur = isBoss ? 0.65 : 0.28;
+    this.playNoiseBurst(dur, isBoss ? 480 : 760, (isBoss ? 0.36 : 0.22) * this.sfxVolume, 'lowpass');
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isBoss ? 130 : 190, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + dur);
+    gain.gain.setValueAtTime((isBoss ? 0.34 : 0.18) * this.sfxVolume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.04);
+  }
+
   private playNoiseBurst(duration: number, freq: number, volume: number, type: BiquadFilterType) {
     if (!this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
